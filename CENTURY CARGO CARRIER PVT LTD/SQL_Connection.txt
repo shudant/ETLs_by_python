@@ -1,0 +1,23 @@
+# ============================================================
+# SQL Server Details
+# ============================================================
+
+# server = r"suddhant\MSSQL"
+# database = "carrier"
+
+# params = urllib.parse.quote_plus(
+#     f"DRIVER={{ODBC Driver 17 for SQL Server}};"
+#     f"SERVER={server};"
+#     f"DATABASE={database};"
+#     f"Trusted_Connection=yes;"
+# )
+
+# engine = create_engine(
+#     f"mssql+pyodbc:///?odbc_connect={params}"
+# )
+
+# folder_path = r"SAP_DATA"
+# table_name = "Sap_data"
+# processed_table = "ProcessedFiles"
+
+# print (" sql connected successfully")
