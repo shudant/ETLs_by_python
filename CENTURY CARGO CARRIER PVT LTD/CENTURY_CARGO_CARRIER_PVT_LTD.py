@@ -29,7 +29,7 @@ table_name = "Sap_data"
 # ---------------------------------------
 # 1. Read the FORMAT Excel file
 # ---------------------------------------
-format_file = "format.xlsx" ## add your format path 
+format_file = "CENTURY CARGO CARRIER PVT LTD/format.xlsx" ## add your format path 
 
 format_df = pd.read_excel(format_file)
 
@@ -42,7 +42,7 @@ print(columns)
 # ---------------------------------------
 # 2. Find ALL Excel files inside data folder
 # ---------------------------------------
-data_files = glob.glob("Vendor data/*.xlsx")
+data_files = glob.glob("CENTURY CARGO CARRIER PVT LTD/Vendor data/*.xlsx") # vendoe data location 
 
 print("\nData files found:")
 for file in data_files:
@@ -103,6 +103,26 @@ else:
     )
     print(f"Available columns are: {list(output_df.columns)}")
 
+# ---------------------------------------
+# 6. Add New column to find the LR
+# ---------------------------------------
+TARGET_COL = "CARL Inv#"
+NEW_COL = "CARL Inv"
+
+if TARGET_COL in output_df.columns:
+    # 1. Find the column index position of 'LR#' and add 1 to place 'LR' right after it
+    idx = output_df.columns.get_loc(TARGET_COL) + 1
+
+    # 2. Safely convert to string, split at '-' and take the text after the hyphen
+    extracted_numbers = output_df[TARGET_COL].astype(str).str[:10]
+
+    # 3. Insert the new column 'LR' right after 'LR#'
+    output_df.insert(idx, NEW_COL, extracted_numbers)
+else:
+    print(
+        f"\n[WARNING]: Could not find column '{TARGET_COL}' in the DataFrame!"
+    )
+    print(f"Available columns are: {list(output_df.columns)}")
 
 # ---------------------------------------
 # 6. Fetch Database Details (WITH FALLBACK MATCHING)
@@ -141,9 +161,9 @@ if NEW_COL in output_df.columns:
 
     # Match 2: Fallback lookup using local 'CARL Inv#' column matched to '[Inv.Doc.no.]' in database
     merge_inv = pd.merge(
-        output_df[["CARL Inv#"]],
+        output_df[["CARL Inv"]],
         db_df,
-        left_on="CARL Inv#",
+        left_on="CARL Inv",
         right_on="Inv.Doc.no.",
         how="left",
     )
@@ -173,7 +193,7 @@ if NEW_COL in output_df.columns:
 # ---------------------------------------
 # 5. Save output
 # ---------------------------------------
-save_location = r"Transformation data" ## as requirement you change the Save location
+save_location = r"CENTURY CARGO CARRIER PVT LTD/Transformation data" ## as requirement you change the Save location
 
 timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
 output_file = os.path.join(save_location, f"{timestamp}_output.xlsx")
