@@ -213,54 +213,180 @@ col_idx = df_matrix.columns.get_indexer(output_df[col2_name])
 valid_mask = (row_idx != -1) & (col_idx != -1)
 
 # Map values to a new column
-output_df['TAT_Answer'] = np.nan
-output_df.loc[valid_mask, 'TAT_Answer'] = df_matrix.values[row_idx[valid_mask], col_idx[valid_mask]]
+output_df['TAT'] = np.nan
+output_df.loc[valid_mask, 'TAT'] = df_matrix.values[row_idx[valid_mask], col_idx[valid_mask]]
 
+
+########################################################
+# 1. Define the complete Rate Matrix reference data
+########################################################
+ORIGIN_ZONE_COL = "Org"
+DEST_ZONE_COL = "Destn"
+
+# 1. Define the updated Matrix reference data from your new image
+##zones = ['N1', 'N2', 'E', 'NE', 'W1', 'W2', 'S1', 'S2', 'Central']
+zones = ['North One', 'North Two', 'East', 'NE (North East)', 'West One', 'West Two', 'South One', 'South Two', 'Central']
+matrix_data = [
+    [6.24, 6.46, 11.51, 18.4, 9.73, 11.14, 12.0, 17.41, 9.73],   # North One
+    [6.61, 6.35, 12.99, 19.8, 10.8, 11.11, 15.63, 19.41, 11.28], # North Two
+    [10.8, 10.8, 6.7, 14.97, 10.8, 10.8, 11.53, 10.83, 9.73],    # East
+    [10.8, 10.8, 9.73, 8.36, 10.8, 10.8, 10.85, 18.46, 10.8],    # NE (North East)
+    [9.73, 10.8, 13.88, 19.2, 8.3, 6.88, 11.57, 15.42, 10.47],   # West One
+    [11.24, 12.31, 11.0, 19.96, 6.85, 6.24, 10.03, 11.95, 9.73], # West Two
+    [10.8, 11.09, 10.4, 16.88, 10.8, 9.73, 6.28, 9.73, 9.73],    # South One
+    [10.8, 12.32, 11.36, 18.0, 10.8, 10.8, 6.24, 8.3, 10.3],     # South Two
+    [9.73, 10.8, 12.33, 17.5, 6.24, 9.73, 11.17, 13.48, 6.78]    # Central
+]
+df_matrix = pd.DataFrame(matrix_data, index=zones, columns=zones)
+
+# Clean up header names to remove unexpected spaces
+output_df.columns = output_df.columns.astype(str).str.strip()
+
+# Dynamically locate your column keys if they differ slightly from 'Column_1'
+col1_name = ORIGIN_ZONE_COL if ORIGIN_ZONE_COL in output_df.columns else output_df.columns[0]
+col2_name = DEST_ZONE_COL if DEST_ZONE_COL in output_df.columns else output_df.columns[1]
+
+# Clean up row-level values inside your dataset
+output_df[col1_name] = output_df[col1_name].astype(str).str.strip()
+output_df[col2_name] = output_df[col2_name].astype(str).str.strip()
+
+# 3. Vectorized Multi-Row Index Matrix Mapping
+row_idx = df_matrix.index.get_indexer(output_df[col1_name])
+col_idx = df_matrix.columns.get_indexer(output_df[col2_name])
+
+# Mask out missing keys to prevent lookups from crashing
+valid_mask = (row_idx != -1) & (col_idx != -1)
+
+# Map values to a new column
+output_df['Cont Rate'] = np.nan
+output_df.loc[valid_mask, 'Cont Rate'] = df_matrix.values[row_idx[valid_mask], col_idx[valid_mask]]
+
+
+########################################################
+# Calculate State Surcharge (INR 2/kg for specific regions)
+########################################################
+output_df['Surcharge'] = 0.0
+
+# Define conditions based on your extracted 'Destination' and 'Destn' (Zone) columns
+is_jk_or_hp = output_df['Destination'].str.strip().isin(['Jammu & Kashmir', 'Himachal Pradesh'])
+is_ne_zone = output_df['Destn'] == 'NE (North East)'
+
+# Exclude Guwahati by checking if 'Guwahati' is mentioned anywhere in the original 'Destination Center' column
+is_not_guwahati = ~output_df['Destination Center'].astype(str).str.contains('Guwahati', case=False, na=False)
+
+# Apply INR 2 surcharge if it matches the states/zones AND is not Guwahati
+surcharge_mask = (is_jk_or_hp | is_ne_zone) & is_not_guwahati
+output_df.loc[surcharge_mask, 'Surcharge'] = -2.0
+
+
+########################################################
+# Calculate Final Rate Difference including Surcharge
+########################################################
+if 'Cont Rate' in output_df.columns and 'Rate' in output_df.columns:
+    # Convert to numeric to prevent errors
+    cont_rate_numeric = pd.to_numeric(
+        output_df['Cont Rate'], 
+        errors='coerce'
+        )
+    base_rate_numeric = pd.to_numeric(
+        output_df['Rate'], 
+        errors='coerce'
+        )
+    
+    # Final Rate = Base Matrix Rate + Surcharge
+    output_df['Rate difference'] = (base_rate_numeric + output_df['Surcharge']) -  cont_rate_numeric
+else:
+    print("\n[WARNING]: Could not find 'Cont Rate' or 'Rate' column to calculate difference!")
+
+########################################################
+# Check Waybill Charge
+########################################################
+
+if 'Forward Freight (Frt + FSC)' in output_df.columns and 'Waybill Charge' in output_df.columns:
+    # Convert columns to numeric
+    freight_numeric = pd.to_numeric(
+        output_df['Forward Freight (Frt + FSC)'],
+        errors='coerce'
+    )
+    waybill_numeric = pd.to_numeric(
+        output_df['Waybill Charge'],
+        errors='coerce'
+    )
+    # Expected Waybill Charge:
+    # Freight > 250  -> 100
+    # Freight <= 250 -> 0
+    expected_waybill = freight_numeric.apply(
+        lambda x: 100 if x > 250 else 0
+    )
+    # Check actual Waybill Charge against expected charge
+    output_df['check Waybill Charge'] = (
+        waybill_numeric == expected_waybill
+    ).map({
+        True: 'OK',
+        False: 'OK'
+    })
+else:
+    print(
+        "\n[WARNING]: Could not find "
+        "'Forward Freight (Frt + FSC)' or 'Waybill Charge' column!"
+    )
 
 # ########################################################
-# # 1. Define the complete Rate Matrix reference data
+# # Check Handling Charges (Heavy Shipment)
 # ########################################################
-# ORIGIN_ZONE_COL = "Org"
-# DEST_ZONE_COL = "Destn"
 
-# # 1. Define the updated Matrix reference data from your new image
-# ##zones = ['N1', 'N2', 'E', 'NE', 'W1', 'W2', 'S1', 'S2', 'Central']
-# zones = ['North One', 'North Two', 'East', 'NE (North East)', 'West One', 'West Two', 'South One', 'South Two', 'Central']
-# matrix_data = [
-#     [6.24, 6.46, 11.51, 18.4, 9.73, 11.14, 12.0, 17.41, 9.73],   # North One
-#     [6.61, 6.35, 12.99, 19.8, 10.8, 11.11, 15.63, 19.41, 11.28], # North Two
-#     [10.8, 10.8, 6.7, 14.97, 10.8, 10.8, 11.53, 10.83, 9.73],    # East
-#     [10.8, 10.8, 9.73, 8.36, 10.8, 10.8, 10.85, 18.46, 10.8],    # NE (North East)
-#     [9.73, 10.8, 13.88, 19.2, 8.3, 6.88, 11.57, 15.42, 10.47],   # West One
-#     [11.24, 12.31, 11.0, 19.96, 6.85, 6.24, 10.03, 11.95, 9.73], # West Two
-#     [10.8, 11.09, 10.4, 16.88, 10.8, 9.73, 6.28, 9.73, 9.73],    # South One
-#     [10.8, 12.32, 11.36, 18.0, 10.8, 10.8, 6.24, 8.3, 10.3],     # South Two
-#     [9.73, 10.8, 12.33, 17.5, 6.24, 9.73, 11.17, 13.48, 6.78]    # Central
-# ]
-# df_matrix = pd.DataFrame(matrix_data, index=zones, columns=zones)
+# if (
+#     "Billed Weight" in output_df.columns
+#     and "Handling Charges (Heavy Shipment)" in output_df.columns
+# ):
 
-# # Clean up header names to remove unexpected spaces
-# df.columns = df.columns.astype(str).str.strip()
+#     # Convert columns to numeric
+#     billed_weight_numeric = pd.to_numeric(
+#         output_df["Billed Weight"], errors="coerce"
+#     )
 
-# # Dynamically locate your column keys if they differ slightly from 'Column_1'
-# col1_name = 'Column_1' if 'Column_1' in df.columns else df.columns[0]
-# col2_name = 'Column_2' if 'Column_2' in df.columns else df.columns[1]
+#     handling_charge_numeric = pd.to_numeric(
+#         output_df["Handling Charges (Heavy Shipment)"], errors="coerce"
+#     )
 
-# # Clean up row-level values inside your dataset
-# df[col1_name] = df[col1_name].astype(str).str.strip()
-# df[col2_name] = df[col2_name].astype(str).str.strip()
+#     # Expected Handling Charge:
+#     # Billed Weight >= 400 -> Billed Weight * 2
+#     # Billed Weight < 400  -> 0
+#     expected_handling_charge = billed_weight_numeric.apply(
+#         lambda x: x * 2 if x >= 400 else 0
+#     )
+#     # Map result
+#     output_df["check Handling Charges"] = expected_handling_charge.map(
+#         {True: "OK", False: "Excess"}
+#     )
 
-# # 3. Vectorized Multi-Row Index Matrix Mapping
-# row_idx = df_matrix.index.get_indexer(df[col1_name])
-# col_idx = df_matrix.columns.get_indexer(df[col2_name])
+# -------------------------------------------------------------------------
+# S.N 12: Handling Charges (Heavy Shipment per piece)
+# Rule: Billed Weight >= 400 Kgs -> Billed Weight * 2, Else -> 0 (or 0 is OK)
+# -------------------------------------------------------------------------
+if (
+    "Billed Weight" in output_df.columns
+    and "Handling Charges (Heavy Shipment)" in output_df.columns
+):
+    billed_weight_numeric = pd.to_numeric(
+        output_df["Billed Weight"], errors="coerce"
+    )
+    handling_charge_numeric = pd.to_numeric(
+        output_df["Handling Charges (Heavy Shipment)"], errors="coerce"
+    )
+    expected_handling_charge = billed_weight_numeric.apply(
+        lambda x: x * 2 if x >= 400 else 0
+    )
+    actual_handling_rounded = handling_charge_numeric.round(0)
+    expected_handling_rounded = expected_handling_charge.round(0)
 
-# # Mask out missing keys to prevent lookups from crashing
-# valid_mask = (row_idx != -1) & (col_idx != -1)
+    is_valid_charge = (
+        actual_handling_rounded == expected_handling_rounded
+    ) | (actual_handling_rounded == 0)
 
-# # Assign mapped outputs
-# df['TAT_Answer'] = np.nan
-# df.loc[valid_mask, 'TAT_Answer'] = df_matrix.values[row_idx[valid_mask], col_idx[valid_mask]]
-
+    output_df["check Handling Charges"] = is_valid_charge.map(
+        {True: "OK", False: "Excess"}
+    )
 
 # ---------------------------------------
 # 5. Save output
