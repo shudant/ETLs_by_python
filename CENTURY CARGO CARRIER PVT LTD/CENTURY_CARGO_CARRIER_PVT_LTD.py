@@ -132,7 +132,7 @@ if NEW_COL in output_df.columns:
 
     # A. Pull necessary columns from your SQL Database table (Using Inv.Doc.no. as well)
     sql_query = f"""
-        SELECT [LR No], [Inv.Doc.no.], [Sold Name], [Ship Name], [Ship City] 
+        SELECT [LR No], [Inv.Doc.no.], [Sold Name], [Ship Name], [Ship City], [Comp co] ,[SAL_STK_MAT] ,[Cost Center]
         FROM {table_name}
     """
     db_df = pd.read_sql(sql_query, con=engine)
@@ -172,7 +172,7 @@ if NEW_COL in output_df.columns:
     final_db_data = merge_lr.combine_first(merge_inv)
 
     # B. Assign the final fallback-resolved columns back to your main DataFrame
-    sql_cols = ["Inv.Doc.no.", "Sold Name", "Ship Name", "Ship City"]
+    sql_cols = ["Inv.Doc.no.", "Sold Name", "Ship Name", "Ship City", "Comp co", "SAL_STK_MAT", "Cost Center"]
     for col in sql_cols:
         output_df[col] = final_db_data[col]
 

@@ -9,28 +9,13 @@ from datetime import datetime
 from sqlalchemy import create_engine
 from sqlalchemy.types import NVARCHAR
 
-# ============================================================
-# SQL Server Details & Database Connection
-# ============================================================
-server = r"suddhant\MSSQL"
-database = "carrier"
-
-params = urllib.parse.quote_plus(
-    f"DRIVER={{ODBC Driver 17 for SQL Server}};"
-    f"SERVER={server};"
-    f"DATABASE={database};"
-    f"Trusted_Connection=yes;"
-)
-
-# Initialize the SQL execution engine
-engine = create_engine(f"mssql+pyodbc:///?odbc_connect={params}")
-table_name = "Sap_data"
-
-
 # ---------------------------------------
 # 1. Read the FORMAT Excel file
 # ---------------------------------------
-format_file = "DELHIVERY/format.xlsx" ## add your format path 
+format_file = "DELHIVERY/Required files/format.xlsx" ## add your format path 
+
+# Read ODA master file
+oda_file = r"DELHIVERY/Required files/ODA DELHIVERY (DELHIVERY).xlsx" ## add your ODA path 
 
 format_df = pd.read_excel(format_file)
 
@@ -331,62 +316,272 @@ else:
         "'Forward Freight (Frt + FSC)' or 'Waybill Charge' column!"
     )
 
-# ########################################################
-# # Check Handling Charges (Heavy Shipment)
-# ########################################################
-
-# if (
-#     "Billed Weight" in output_df.columns
-#     and "Handling Charges (Heavy Shipment)" in output_df.columns
-# ):
-
-#     # Convert columns to numeric
-#     billed_weight_numeric = pd.to_numeric(
-#         output_df["Billed Weight"], errors="coerce"
-#     )
-
-#     handling_charge_numeric = pd.to_numeric(
-#         output_df["Handling Charges (Heavy Shipment)"], errors="coerce"
-#     )
-
-#     # Expected Handling Charge:
-#     # Billed Weight >= 400 -> Billed Weight * 2
-#     # Billed Weight < 400  -> 0
-#     expected_handling_charge = billed_weight_numeric.apply(
-#         lambda x: x * 2 if x >= 400 else 0
-#     )
-#     # Map result
-#     output_df["check Handling Charges"] = expected_handling_charge.map(
-#         {True: "OK", False: "Excess"}
-#     )
-
-# -------------------------------------------------------------------------
-# S.N 12: Handling Charges (Heavy Shipment per piece)
-# Rule: Billed Weight >= 400 Kgs -> Billed Weight * 2, Else -> 0 (or 0 is OK)
-# -------------------------------------------------------------------------
 if (
     "Billed Weight" in output_df.columns
     and "Handling Charges (Heavy Shipment)" in output_df.columns
 ):
-    billed_weight_numeric = pd.to_numeric(
+
+    billed_weight = pd.to_numeric(
         output_df["Billed Weight"], errors="coerce"
     )
-    handling_charge_numeric = pd.to_numeric(
+
+    handling_charge = pd.to_numeric(
         output_df["Handling Charges (Heavy Shipment)"], errors="coerce"
     )
-    expected_handling_charge = billed_weight_numeric.apply(
-        lambda x: x * 2 if x >= 400 else 0
-    )
-    actual_handling_rounded = handling_charge_numeric.round(0)
-    expected_handling_rounded = expected_handling_charge.round(0)
 
-    is_valid_charge = (
-        actual_handling_rounded == expected_handling_rounded
-    ) | (actual_handling_rounded == 0)
-
-    output_df["check Handling Charges"] = is_valid_charge.map(
-        {True: "OK", False: "Excess"}
+    is_valid_charge = np.where(
+        billed_weight >= 400,
+        handling_charge <= (billed_weight * 2),
+        handling_charge == 0
     )
+
+    output_df["check Handling Charges"] = np.where(
+        is_valid_charge,
+        "OK",
+        "Excess"
+    )
+
+########################################################
+# ODA Charge
+########################################################
+
+oda_df = pd.read_excel(
+    oda_file,
+)
+
+# Clean column names
+oda_df.columns = oda_df.columns.str.strip()
+
+# Convert pins to string for matching
+oda_df["ident"] = oda_df["ident"].astype(str).str.strip()
+output_df["Destination Pin"] = output_df["Destination Pin"].astype(str).str.strip()
+
+# Create lookup dictionary
+oda_lookup = oda_df.set_index("ident")["ALL"].to_dict()
+
+# Match Destination Pin with ODA master
+output_df["ODA_Flag"] = output_df["Destination Pin"].map(oda_lookup)
+
+# Apply ODA charge
+output_df["Expected ODA"] = np.where(
+    output_df["ODA_Flag"] == True,
+    1000,
+    0
+)
+
+# Compare with billed ODA column
+output_df["check ODA"] = np.where(
+    pd.to_numeric(output_df["Destination ODA"], errors="coerce").fillna(0)
+    ==
+    output_df["Expected ODA"],
+    "OK",
+    "Excess"
+)
+
+# Remove helper column if not required
+output_df.drop(columns=["ODA_Flag"], inplace=True)
+
+
+# ---------------------------------------
+# 3. Read sap data files
+# ---------------------------------------
+
+sap_df = pd.read_excel("DELHIVERY/SAP_Data/sap.xlsx")
+
+print("Read SAP data successfully")
+
+########################################################
+# SAP Pivot
+########################################################
+
+sap_pivot = (
+    sap_df.groupby(
+        [
+            "LR No",
+            "Inv.Doc.no.",
+            "Sold Name",
+            "Ship Name",
+            "Ship City",
+            "Mat.CO",
+            "Mat Desc",
+            "Comp co",
+            "SAL_STK_MAT",
+            "Cost Center"
+        ],
+        dropna=False
+    )["    Mat Qty"]
+    .sum()
+    .reset_index()
+)
+
+# convert material code into the int
+
+sap_pivot["Mat.CO"] = sap_pivot["Mat.CO"].astype(str).str[:7]
+sap_pivot["Mat.CO"] = pd.to_numeric(
+    sap_pivot["Mat.CO"],
+    errors="coerce"
+).fillna(0).astype(int)
+
+# -------------------------------------
+# Read Product Master
+# -------------------------------------
+
+product_master = pd.read_excel(
+    "DELHIVERY/Required files/Product Master (CM).xlsx"
+)
+print("Read product_master successfully")
+
+# -------------------------------------
+# lookup by product_maste for the Carl WT 
+# -------------------------------------
+
+product_master_lookup = product_master.drop_duplicates(
+    subset=["Material"],
+    keep="first"
+)
+sap_pivot = sap_pivot.merge(
+    product_master_lookup[["Material", "sumif"]],
+    left_on="Mat.CO",
+    right_on="Material",
+    how="left"
+)
+sap_pivot.rename(
+    columns={"sumif": "Carl WT"},
+    inplace=True
+)
+sap_pivot.drop(columns=["Material"], inplace=True)
+
+# ------------------------------------------
+# WT * Q 
+# -------------------------------------------
+
+sap_pivot["WT*Q"] = sap_pivot["    Mat Qty"]*sap_pivot["Carl WT"]
+
+
+# sort -----------------------
+
+sap_pivot = sap_pivot.sort_values(
+    by="LR No",
+    ascending=True
+)
+
+# for only unique LR NO.------------------------ 
+
+sap_pivot["U LR NO."] = sap_pivot["LR No"].where(
+    sap_pivot["LR No"] != sap_pivot["LR No"].shift(-1),
+    ""
+)
+
+# Carl total LR WT -----------------------------
+
+sap_pivot["total LR WT"] = (
+    sap_pivot["U LR NO."]
+    .map(
+        sap_pivot.groupby("LR No")["WT*Q"].sum()
+    )
+    .fillna("")
+)
+
+########################################################
+# merge both table vendor data and Sap data 
+########################################################
+
+final_df = sap_pivot.merge(
+    output_df, 
+    left_on= sap_pivot["U LR NO."],
+    right_on=output_df["LRN"],
+    how="left"
+)
+print("merge both table vendor data and Sap data successfully")
+
+# ---------------------------------------------
+# drop columns if required 
+# -------------------------------------------
+
+final_df.drop(columns=["key_0"], inplace=True)
+
+# output_df.drop(
+#     columns=[
+#         "LR No_x",
+#         "Inv.Doc.no._x",
+#         "Sold Name_x",
+#         "Ship Name_x",
+#         "Ship City_x",
+#         "Mat.CO_x",
+#         "Mat Desc_x",
+#         "Comp co_x",
+#         "SAL_STK_MAT_x",
+#         "Cost Center_x",
+#         "Mat Qty_x",
+#         "Carl WT_x",
+#         "WT*Q_x",
+#         "U LR NO._x",
+#         "total LR WT_x",
+#         "LR No_y",
+#         "Inv.Doc.no._y",
+#         "Sold Name_y",
+#         "Ship Name_y",
+#         "Ship City_y",
+#         "Mat.CO_y",
+#         "Mat Desc_y",
+#         "Comp co_y",
+#         "SAL_STK_MAT_y",
+#         "Cost Center_y",
+#         "Mat Qty_y",
+#         "Carl WT_y",
+#         "WT*Q_y",
+#         "U LR NO._y",
+#         "total LR WT_y"
+#     ],
+#     inplace=True,
+#     errors="ignore"
+# )
+
+# ------------------------------------------
+# WT check ----------------------------------
+# -------------------------------------------
+
+final_df["WT check"] = (
+    final_df["Billed Weight"] -
+    final_df["total LR WT"]
+)
+
+# ------------------------------------------
+# WT excess ----------------------------------
+# -------------------------------------------
+
+# =IF(O2="","",IF(O2=0,"need WT confirmation",IF(BQ2<=10," OK ","excess")))
+
+final_df["WT excess"] = np.where(
+    final_df["total LR WT"].isna() | (final_df["total LR WT"] == ""),
+    "",
+    np.where(
+        final_df["total LR WT"] == 0,
+        "need WT confirmation",
+        np.where(
+            final_df["WT check"] <= 10,
+            "OK",
+            "excess"
+        )
+    )
+)
+
+# ------------------------------------------
+# WT Amount excess ----------------------------------
+# -------------------------------------------
+
+# =IF(BV2="excess",INT(BU2/10)*10*AR2,"")
+
+final_df["WT amount excess"] = np.where(
+    final_df["WT excess"] == "excess",
+    (
+        np.floor(
+            pd.to_numeric(final_df["WT check"], errors="coerce") / 10
+        ) * 10 *
+        pd.to_numeric(final_df["Rate"], errors="coerce")
+    ),
+    ""
+)
 
 # ---------------------------------------
 # 5. Save output
@@ -403,7 +598,7 @@ output_file = os.path.join(save_location, f"{timestamp}_output.xlsx")
 
 ##output_file = "output.xlsx"
 
-output_df.to_excel(
+final_df.to_excel(
     output_file,
     index=False
 )
